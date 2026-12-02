@@ -7,14 +7,17 @@ exactly one reply carrying its orders. Pure Python standard library, no
 dependencies, no clock, no environment, no randomness: fully deterministic.
 
 Strategy (long only, fresh design, momentum + mean-reversion blend):
-  * Momentum leg: buy a symbol when its 12-bar EMA clears its 48-bar EMA by
-    at least 0.25%, the close is above the 48-bar EMA, and the close breaks
-    the previous 20-bar high; size 25% of equity. Exit on a 2% trailing
-    stop, +6% take profit, or the fast EMA crossing back below the slow EMA.
+  * Momentum leg: buy a symbol when its 30-bar EMA is above its 90-bar EMA,
+    the close is above the 90-bar EMA, and the close breaks the previous
+    25-bar high; size 25% of equity. Exit only on a 2.5% trailing stop:
+    winners are held to the end of the window (the harness flattens), never
+    cut by a fast-EMA cross or a take-profit, because on a slow real drift
+    the noise would otherwise churn every gain away in fees.
   * Dip leg (mean reversion): buy a symbol whose log-price z-score vs its
     60-bar mean is below -2.5 while the fast EMA is not below the slow EMA
-    (never buy a dip into a downtrend); size 12% of equity. Exit when the
-    z-score reverts above +0.5, or on a 4% stop below the entry price.
+    and the bar closed up (the dip is stabilising, not still falling);
+    size 12% of equity. Exit when the z-score reverts above +0.5, or on a
+    4% stop below the entry price.
   * Risk limits: at most 4 open positions (and never above the harness
     caps), per-symbol weight capped by hello caps, a 180-bar re-entry
     cooldown after any exit, no new entries in the last 120 bars of the
@@ -46,19 +49,19 @@ _CLIENT_ID_RE = re.compile(r"[A-Za-z0-9-][A-Za-z0-9_-]{0,63}")
 _U64_RE = re.compile(r"0|[1-9][0-9]{0,19}")
 
 # Strategy parameters (all in bar counts / bps / percent).
-FAST_EMA = 12
-SLOW_EMA = 48
+FAST_EMA = 30
+SLOW_EMA = 90
 ZSCORE_BARS = 60
-BREAKOUT_BARS = 20
+BREAKOUT_BARS = 25
 MOMENTUM_ALLOC_BPS = 2500        # 25% of equity per momentum entry
 DIP_ALLOC_BPS = 1200             # 12% of equity per dip entry
 DIP_Z = -2.5
 DIP_EXIT_Z = 0.5
-MOMENTUM_SPREAD_MIN_BPS = 25   # fast EMA must clear slow EMA by >= 0.25%
-TRAIL_STOP_PCT = 2.0             # momentum leg: trailing stop below peak
+MOMENTUM_SPREAD_MIN_BPS = 0    # no spread filter: a slow real drift clears no bar
+TRAIL_STOP_PCT = 2.5             # momentum leg: trailing stop below peak
 DIP_STOP_PCT = 4.0               # dip leg: stop below its entry price
-TAKE_PROFIT_PCT = 6.0
-REENTRY_COOLDOWN_BARS = 180
+TAKE_PROFIT_PCT = 1000000.0  # effectively off: hold winners
+REENTRY_COOLDOWN_BARS = 360
 MAX_POSITIONS = 4
 NO_NEW_ENTRY_AFTER_SEQ = 1320   # ~last 120 bars of a 1440-bar window
 DRAWDOWN_GUARD_PCT = 5.0
@@ -436,9 +439,6 @@ class StocksBot:
                         should_exit = True
                 if not should_exit and entry and close >= entry * (1.0 + TAKE_PROFIT_PCT / 100.0):
                     should_exit = True
-                if not should_exit and st.kind == "momentum":
-                    if st.ema_fast is not None and st.ema_slow is not None and st.ema_fast < st.ema_slow:
-                        should_exit = True
                 if not should_exit and st.kind == "dip":
                     z = st.zscore()
                     if z is not None and z > DIP_EXIT_Z:
@@ -488,16 +488,19 @@ class StocksBot:
                             else 0.0
                         )
                         momentum = (
-                            spread_bps >= MOMENTUM_SPREAD_MIN_BPS
+                            st.ema_fast > st.ema_slow
                             and close > st.ema_slow
                             and (z is None or z < 2.5)
                             and st.breakout_high() is not None
                             and close >= st.breakout_high()
                         )
+                        prev_close = st.closes[-2] if len(st.closes) >= 2 else None
                         dip = (
                             z is not None
                             and z < DIP_Z
                             and st.ema_fast >= st.ema_slow  # no dip-buy into a downtrend
+                            and prev_close is not None
+                            and close > prev_close  # dip is stabilising
                         )
                         if not (momentum or dip):
                             continue

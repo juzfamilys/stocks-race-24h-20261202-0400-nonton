@@ -57,6 +57,9 @@ def gen_series(kind, start, seed):
         if kind == "uptrend":
             drift = 0.00015
             vol = 0.0005
+        elif kind == "slowup":
+            drift = 0.00002  # ~+2.9%/day: a realistic slow stock/BTC drift
+            vol = 0.0005
         elif kind == "downtrend":
             drift = -0.00015
             vol = 0.0005
@@ -182,7 +185,9 @@ def run_replay(bars_per_bar, label):
     def latest_close(symbol):
         idx = sym_idx[symbol]
         if idx < len(bars_per_bar[cur[0]]):
-            last_seen[symbol] = int(bars_per_bar[cur[0]][idx]["c"])
+            c = int(bars_per_bar[cur[0]][idx]["c"])
+            if c > 0:  # a zero/negative close is a bad bar, not a price
+                last_seen[symbol] = c
         return last_seen[symbol]
 
     sym_idx = {s: i for i, (s, _) in enumerate(SYMBOLS)}
@@ -296,6 +301,7 @@ def edge_case_stream():
 def main():
     print("stocks bot local replay — 1440 bars, $1000 start, 4bps fee + 2bps slip")
     scenario("uptrend", {s: "uptrend" for s, _ in SYMBOLS})
+    scenario("slowup", {s: "slowup" for s, _ in SYMBOLS})
     scenario("downtrend", {s: "downtrend" for s, _ in SYMBOLS})
     scenario("choppy", {s: "choppy" for s, _ in SYMBOLS})
     scenario("crash", {s: "crash" for s, _ in SYMBOLS})
